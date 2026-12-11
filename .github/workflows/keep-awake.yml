@@ -1,14 +1,16 @@
 name: keep-awake
+
 on:
   schedule:
-    - cron: "*/10 * * * *"        # 保活：戳应用
+    - cron: "*/10 * * * *"        # 保活：戳应用 + 读数据库
     - cron: "0 3 1,16 * *"        # 打卡：每月 1 号和 16 号
   workflow_dispatch:
+
 jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
-      - name: 戳一下应用（必须跟跳转 + 带 Cookie，否则只会拿到 303）
+      - name: 戳一下应用（跟跳转 + 带 Cookie）
         run: |
           code=$(curl -sL -c /tmp/cj -b /tmp/cj -o /tmp/out \
                  -w "%{http_code}" https://my-ledger-2026.streamlit.app/)
@@ -16,8 +18,22 @@ jobs:
           test "$code" = "200" || { echo "❌ 没戳到应用"; exit 1; }
           echo "✅ 戳到了"
 
+      - name: 直接读一次数据库（关键！防止 Supabase 闲置被暂停）
+        env:
+          SB_URL: https://nlnejqwrlvyzkddfpivt.supabase.co
+          SB_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          code=$(curl -s -o /tmp/db.json -w "%{http_code}" \
+                 -H "apikey: $SB_KEY" -H "Authorization: Bearer $SB_KEY" \
+                 "$SB_URL/rest/v1/ledger?select=id&limit=1")
+          echo "数据库 HTTP $code"
+          if [ "$code" = "200" ] || [ "$code" = "206" ]; then
+            echo "✅ 数据库活跃"
+          else
+            echo "❌ 数据库读不到（可能又被暂停了）"; cat /tmp/db.json; exit 1
+          fi
+
   heartbeat:
-    # 每半个月往仓库留个脚印，防止定时任务被"仓库 60 天没活动"停掉
     if: github.event.schedule == '0 3 1,16 * *'
     runs-on: ubuntu-latest
     permissions:
